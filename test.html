@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>A/B test – úvodní stránka a detail kávy | Náhodná sešlost</title>
+  <style>
+    /* Stránka pro moderovaný A/B test úvodní stránky a detailu kávy.
+       Web se načítá do rámečku (iframe), takže ostatní soubory webu se nemění.
+       Výsledky se čtou ze souboru CSV a zapisují zpět do něj (jen Chrome / Edge,
+       spouštět přes lokální server http://localhost…). */
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font-family: Poppins, Arial, sans-serif; color: #1d1d1b; }
+    #web { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+    .panel { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: #f6f3ef; overflow: auto; padding: 24px; }
+    .panel[hidden] { display: none; }
+    .box { width: min(820px, 100%); background: #fff; border-radius: 16px; padding: 32px; box-shadow: 0 8px 30px rgba(0,0,0,.08); text-align: center; }
+    .box h1 { font-size: 1.4rem; margin: 0 0 8px; }
+    .task { font-size: 1.25rem; margin: 20px 0; padding: 16px; background: #f0ecff; border-radius: 12px; }
+    .meta { color: #5c5752; font-size: .95rem; margin: 6px 0; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 16px; }
+    button { font: inherit; cursor: pointer; border-radius: 999px; padding: 10px 22px; border: 2px solid #521fe8; background: #fff; color: #521fe8; }
+    button.primary { background: #521fe8; color: #fff; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button[hidden] { display: none; }
+    .scale { display: flex; gap: 8px; justify-content: center; margin: 16px 0 6px; }
+    .scale button { width: 48px; height: 48px; padding: 0; border-radius: 50%; }
+    .scale-labels { display: flex; justify-content: space-between; font-size: .85rem; color: #5c5752; }
+    table { width: 100%; border-collapse: collapse; margin-top: 18px; font-size: .8rem; }
+    th, td { padding: 4px 5px; border-bottom: 1px solid #e6e1db; }
+    #vzdat { position: fixed; z-index: 20; right: 12px; bottom: 12px; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.2); }
+    #vzdat[hidden] { display: none; }
+    .warn { color: #a3261a; font-size: .9rem; }
+    .ok { color: #1f7a3a; font-size: .95rem; }
+  </style>
+</head>
+<body>
+  <!-- 1) Obrazovka moderátora -->
+  <section class="panel" id="moderator" aria-labelledby="mod-nadpis">
+    <div class="box">
+      <h1 id="mod-nadpis">A/B test – úvodní stránka a detail kávy</h1>
+      <p class="meta" id="stav-souboru">Nejdřív otevři existující soubor s výsledky, nebo vytvoř nový.</p>
+      <div class="row">
+        <button id="otevrit">Otevřít existující CSV</button>
+        <button id="novy">Vytvořit nový CSV</button>
+      </div>
+      <div id="prehled" hidden>
+        <p class="meta">Další účastník: <strong id="dalsi-ucastnik">1</strong> · úvodní stránka <strong id="dalsi-uvod">A</strong> · detail <strong id="dalsi-detail">A</strong></p>
+        <p class="meta" id="pocty"></p>
+      </div>
+      <p class="warn" id="upozorneni" hidden></p>
+      <div class="row">
+        <button class="primary" id="pokracovat" disabled>Připravit účastníka</button>
+        <button id="znovu-zapsat" hidden>Zkusit znovu zapsat</button>
+        <button id="stahnout" disabled>Stáhnout kopii CSV</button>
+      </div>
+      <table id="tabulka" hidden>
+        <thead><tr><th>#</th><th>Úvod</th><th>Detail</th><th>Úspěch</th><th>Čas celkem</th><th>Čas úvod</th><th>Cesta z úvodu</th><th>Čas detail</th><th>Kliky</th><th>Chyby</th><th>Stránky</th><th>Obtížnost</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 2) Zadání pro účastníka -->
+  <section class="panel" id="zadani" hidden aria-labelledby="zad-nadpis">
+    <div class="box">
+      <h1 id="zad-nadpis">Tvůj úkol</h1>
+      <p class="task">Najdi kávu <strong>Guatemalean Fog</strong> a přidej do košíku balení <strong>500 g</strong>.</p>
+      <p class="meta">Až budeš připraven/a, klikni na Start. Kdybys nevěděl/a, jak dál, použij tlačítko „Nevím, vzdávám“ vpravo dole.</p>
+      <div class="row"><button class="primary" id="start">Start</button></div>
+    </div>
+  </section>
+
+  <!-- 3) Hodnocení obtížnosti po úkolu (SEQ) -->
+  <section class="panel" id="hodnoceni" hidden aria-labelledby="hod-nadpis">
+    <div class="box">
+      <h1 id="hod-nadpis">Jak snadné bylo úkol splnit?</h1>
+      <div class="scale" id="stupnice"></div>
+      <div class="scale-labels"><span>1 = velmi obtížné</span><span>7 = velmi snadné</span></div>
+    </div>
+  </section>
+
+  <button id="vzdat" type="button" hidden>Nevím, vzdávám</button>
+
+  <script>
+  (() => {
+    'use strict';
+
+    /* --- Nastavení testu --- */
+    const START = 'index.html';                       // účastník začíná na úvodní stránce
+    const PRODUKT = 'guatemalean-fog';                // hledaná káva
+    const GRAMAZ = 500;                               // požadovaná gramáž
+    // Křížené střídání variant (úvodní stránka / detail): 1. A/A, 2. B/A, 3. A/B, 4. B/B, 5. A/A …
+    const variantyUcastnika = (poradi) => ({
+      uvod: poradi % 2 ? 'B' : 'A',
+      detail: Math.floor(poradi / 2) % 2 ? 'B' : 'A'
+    });
+    // Sloupce CSV: [název v souboru, klíč v datech, typ]  (cislo = jedno desetinné místo s čárkou)
+    const SLOUPCE = [
+      ['ucastnik', 'ucastnik', 'cele'],
+      ['datum_cas', 'datum', 'text'],
+      ['varianta_uvod', 'variantaUvod', 'text'],
+      ['varianta_detail', 'variantaDetail', 'text'],
+      ['uspech', 'uspech', 'cele'],
+      ['gramaz', 'gramaz', 'cele'],
+      ['cas_celkem_s', 'casCelkem', 'cislo'],
+      ['kliky_celkem', 'kliky', 'cele'],
+      ['chybne_kliky', 'chyby', 'cele'],
+      ['navstivene_stranky', 'stranky', 'cele'],
+      ['cas_uvod_s', 'casUvod', 'cislo'],
+      ['kliky_uvod', 'klikyUvod', 'cele'],
+      ['chyby_uvod', 'chybyUvod', 'cele'],
+      ['cesta_z_uvodu', 'cestaZUvodu', 'text'],
+      ['cas_detail_s', 'casDetail', 'cislo'],
+      ['obtiznost_1_7', 'obtiznost', 'cele']
+    ];
+    const HLAVICKA = SLOUPCE.map((s) => s[0]).join(';');
+    // data webu, která se před každým účastníkem smažou (košík, přihlášení, rozpracovaná objednávka)
+    const DATA_WEBU = ['ns_cart', 'ns_session', 'ns_checkout', 'ns_guest', 'ns_last_order', 'ns_flash'];
+    const TYP_CSV = [{ description: 'CSV', accept: { 'text/csv': ['.csv'] } }];
+
+    const $ = (id) => document.getElementById(id);
+    let data = [];         // výsledky načtené ze souboru + nové
+    let soubor = null;     // otevřený soubor CSV
+    let neulozeno = false; // poslední výsledek se nepodařilo zapsat
+    let beh = null;        // probíhající pokus
+    let iframe = null;
+
+    /* --- Čtení a zápis CSV --- */
+    const cislo = (n) => (n === '' || n === null || n === undefined ? '' : Number(n).toFixed(1).replace('.', ','));
+
+    function naText(hodnota, typ) {
+      if (hodnota === '' || hodnota === null || hodnota === undefined) return '';
+      return typ === 'cislo' ? cislo(hodnota) : String(hodnota);
+    }
+    function zTextu(text, typ) {
+      if (text === '' || text === undefined) return '';
+      if (typ === 'text') return text;
+      return Number(text.replace(',', '.'));
+    }
+
+    function csv() {
+      const radky = data.map((r) => SLOUPCE.map(([, klic, typ]) => naText(r[klic], typ)).join(';'));
+      return '﻿' + HLAVICKA + '\n' + radky.map((r) => r + '\n').join('');
+    }
+
+    /** Převede text CSV na pole výsledků; null = soubor nemá očekávané sloupce */
+    function rozeber(text) {
+      const radky = text.replace(/^﻿/, '').split(/\r?\n/).filter((r) => r.trim() !== '');
+      if (radky.length === 0) return [];                      // prázdný soubor = nový test
+      if (radky[0].trim() !== HLAVICKA) return null;
+      return radky.slice(1).map((radek) => {
+        const hodnoty = radek.split(';');
+        const zaznam = {};
+        SLOUPCE.forEach(([, klic, typ], i) => { zaznam[klic] = zTextu(hodnoty[i], typ); });
+        return zaznam;
+      });
+    }
+
+    async function zapis() {
+      try {
+        const w = await soubor.createWritable();
+        await w.write(csv());
+        await w.close();
+        neulozeno = false;
+        ukazUpozorneni('');
+      } catch (err) {
+        console.error(err);
+        neulozeno = true;
+        ukazUpozorneni('Zápis do CSV selhal – soubor je nejspíš otevřený v Excelu. Zavři ho a klikni na „Zkusit znovu zapsat“. Dokud se to nepovede, stránku nezavírej.');
+      }
+      prekresli();
+    }
+
+    async function otevrit() {
+      try {
+        const [handle] = await window.showOpenFilePicker({ types: TYP_CSV, multiple: false });
+        const nactena = rozeber(await (await handle.getFile()).text());
+        if (nactena === null) {
+          ukazUpozorneni(`Soubor ${handle.name} nemá sloupce tohoto testu, proto ho nepřepíšu. Vyber správný soubor nebo vytvoř nový.`);
+          return;
+        }
+        // povolení k zápisu si vyžádáme hned, ať se prohlížeč neptá uprostřed testu
+        if ((await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') {
+          ukazUpozorneni('Bez povolení k zápisu nejde výsledky ukládat. Zkus soubor otevřít znovu a zápis povol.');
+          return;
+        }
+        soubor = handle;
+        data = nactena;
+        ukazUpozorneni('');
+        prekresli();
+      } catch (err) {
+        if (err.name !== 'AbortError') { console.error(err); ukazUpozorneni('Soubor se nepodařilo otevřít.'); }
+      }
+    }
+
+    async function novy() {
+      try {
+        soubor = await window.showSaveFilePicker({ suggestedName: 'ab_vysledky.csv', types: TYP_CSV });
+        data = [];
+        await zapis();                          // vytvoří soubor s hlavičkou
+      } catch (err) {
+        if (err.name !== 'AbortError') { console.error(err); ukazUpozorneni('Soubor se nepodařilo vytvořit.'); }
+      }
+    }
+
+    function stahni() {
+      const odkaz = document.createElement('a');
+      odkaz.href = URL.createObjectURL(new Blob([csv()], { type: 'text/csv;charset=utf-8' }));
+      odkaz.download = 'ab_vysledky_kopie.csv';
+      odkaz.click();
+      setTimeout(() => URL.revokeObjectURL(odkaz.href), 1000);
+    }
+
+    /* --- Obrazovka moderátora --- */
+    function ukazUpozorneni(text) {
+      $('upozorneni').textContent = text;
+      $('upozorneni').hidden = !text;
+    }
+
+    function prekresli() {
+      const pripraveno = Boolean(soubor);
+      $('stav-souboru').textContent = pripraveno
+        ? `Soubor: ${soubor.name} · uložených výsledků: ${data.length}${neulozeno ? ' (poslední čeká na zápis)' : ''}`
+        : 'Nejdřív otevři existující soubor s výsledky, nebo vytvoř nový.';
+      $('stav-souboru').className = pripraveno && !neulozeno ? 'ok' : 'meta';
+      $('prehled').hidden = !pripraveno;
+      $('pokracovat').disabled = !pripraveno || neulozeno;
+      $('stahnout').disabled = !pripraveno;
+      $('znovu-zapsat').hidden = !neulozeno;
+
+      const dalsi = variantyUcastnika(data.length);
+      $('dalsi-ucastnik').textContent = data.length + 1;
+      $('dalsi-uvod').textContent = dalsi.uvod;
+      $('dalsi-detail').textContent = dalsi.detail;
+      const pocet = (u, d) => data.filter((r) => r.variantaUvod === u && r.variantaDetail === d).length;
+      $('pocty').textContent = `Hotovo: A/A ${pocet('A', 'A')}×, B/A ${pocet('B', 'A')}×, A/B ${pocet('A', 'B')}×, B/B ${pocet('B', 'B')}× (úvod/detail)`;
+
+      const tbody = document.querySelector('#tabulka tbody');
+      tbody.innerHTML = '';
+      data.slice(-8).reverse().forEach((r) => {
+        const tr = document.createElement('tr');
+        [r.ucastnik, r.variantaUvod, r.variantaDetail, r.uspech ? 'ano' : 'ne',
+          cislo(r.casCelkem) + ' s', cislo(r.casUvod) + ' s', r.cestaZUvodu,
+          r.casDetail === '' ? '–' : cislo(r.casDetail) + ' s',
+          r.kliky, r.chyby, r.stranky, r.obtiznost].forEach((hodnota) => {
+          const td = document.createElement('td');
+          td.textContent = hodnota;
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      $('tabulka').hidden = data.length === 0;
+    }
+
+    function ukaz(id) {
+      ['moderator', 'zadani', 'hodnoceni'].forEach((p) => { $(p).hidden = p !== id; });
+    }
+
+    /* --- Pravidla kliků: co je na cestě k cíli a co je chybný klik --- */
+    function stranka() {
+      const cesta = iframe.contentWindow.location.pathname;
+      if (cesta.endsWith(`/kava/${PRODUKT}.html`)) return 'detail';
+      if (/\/kava\/(index\.html)?$/.test(cesta)) return 'katalog';
+      if (/\/(index\.html)?$/.test(cesta)) return 'uvod';
+      return 'jina';
+    }
+
+    const formularVarianty = () => `.ab-detail-${beh.variantaDetail.toLowerCase()} form[data-add-form]`;
+
+    /** Vrátí 'cil' (klik na Do košíku u hledané kávy), 'ok' (krok na cestě) nebo 'chyba' */
+    function posud(cil) {
+      const typ = stranka();
+      const prvek = cil.closest('a, button, input, select, label, textarea');
+      if (!prvek) return 'chyba';
+
+      // na všech stránkách: vyhledávání, menu (mobil) a odkazy do katalogu (menu Káva, „Vybrat kávu“)
+      if (prvek.closest('form.search') || prvek.matches('.menu-toggle')) return 'ok';
+      const href = prvek.matches('a') ? prvek.getAttribute('href') || '' : '';
+      if (/(^|\/)kava\/(index\.html)?$/.test(href)) return 'ok';
+
+      if (typ === 'katalog') {
+        if (prvek.closest('#catalog-filters') || prvek.matches('[data-reset-filters]')) return 'ok';
+        if (href.endsWith(`${PRODUKT}.html`)) return 'ok';
+      }
+      if (typ === 'detail' && prvek.closest(formularVarianty())) {
+        return prvek.matches('[type="submit"]') ? 'cil' : 'ok';
+      }
+      return 'chyba';
+    }
+
+    /** Čím by klik na úvodní stránce účastníka odvedl jinam (pro sloupec cesta_z_uvodu) */
+    function druhOdchodu(cil) {
+      if (cil.closest('form.search')) return 'vyhledavani';
+      const odkaz = cil.closest('a[href]');
+      if (!odkaz) return null;
+      const href = odkaz.getAttribute('href') || '';
+      if (/(^|\/)kava\/(index\.html)?$/.test(href)) {
+        if (odkaz.dataset.track === 'tlacitko-vybrat-kavu') return 'tlacitko_vybrat_kavu';
+        if (odkaz.closest('.main-nav')) return 'menu_kava';
+        return 'jiny_odkaz_na_kavu';
+      }
+      if (/^#/.test(href) || /^(\.\/)?(index\.html)?(#.*)?$/.test(href)) return null;   // logo, kotva – zůstává na úvodní stránce
+      return 'jina_stranka';
+    }
+
+    /** Odkaz, který by účastníka vytrhl z testu (jiný web, telefon, e-mail, nové okno) */
+    function odkazVen(cil) {
+      const odkaz = cil.closest('a[href]');
+      if (!odkaz) return false;
+      const href = odkaz.getAttribute('href');
+      if (/^(tel|mailto):/i.test(href) || odkaz.target === '_blank') return true;
+      try { return new URL(odkaz.href).origin !== location.origin; } catch { return true; }
+    }
+
+    function gramazNaDetailu() {
+      if (!iframe || stranka() !== 'detail') return '';
+      const formular = iframe.contentDocument.querySelector(formularVarianty());
+      return formular && formular.elements.grams ? Number(formular.elements.grams.value) : '';
+    }
+
+    const naUvoduPoprve = () => beh && beh.bezi && beh.tOdchodUvod === null && stranka() === 'uvod';
+
+    function napojNaStranku() {
+      if (!beh) return;
+      const doc = iframe.contentDocument;
+      const win = iframe.contentWindow;
+      if (!doc) return;
+
+      if (beh.bezi) beh.stranky += 1;     // každé zobrazení stránky během úkolu (i opakované)
+      if (stranka() === 'detail' && beh.tDetail === null && beh.bezi) beh.tDetail = performance.now();
+
+      // kontrola, že web ukazuje přidělené varianty
+      const ab = { uvod: doc.documentElement.dataset.abHome, detail: doc.documentElement.dataset.abDetail };
+      if ((stranka() === 'uvod' && ab.uvod !== beh.variantaUvod) || (stranka() === 'detail' && ab.detail !== beh.variantaDetail)) {
+        console.warn('[A/B test] Web ukazuje jinou variantu, než je přidělená.', ab, beh);
+      }
+
+      // první odchod z úvodní stránky = konec měření úvodní stránky
+      if (stranka() === 'uvod') {
+        win.addEventListener('pagehide', () => {
+          if (!naUvoduPoprve() || beh.kandidatOdchodu === null) return;
+          beh.tOdchodUvod = performance.now();
+          beh.cestaZUvodu = beh.kandidatOdchodu;
+        });
+      }
+
+      // Účastník může klikat na cokoli; skript jen počítá kroky.
+      doc.addEventListener('click', (e) => {
+        if (!beh || !beh.bezi) return;
+        // klik na text štítku pošle prohlížeč ještě jednou na jeho přepínač – počítáme jen jednou
+        const pole = e.target.matches('input, select, textarea') ? e.target : null;
+        if (pole && beh.stitek && Array.from(pole.labels || []).includes(beh.stitek)) {
+          beh.stitek = null;
+          return;
+        }
+        const stitek = pole ? null : e.target.closest('label');
+        if (stitek) {
+          beh.stitek = stitek;
+          setTimeout(() => { if (beh) beh.stitek = null; }, 0);
+        }
+
+        const vysledek = posud(e.target);
+        beh.kliky += 1;
+        if (vysledek === 'chyba') beh.chyby += 1;
+        if (naUvoduPoprve()) {
+          beh.klikyUvod += 1;
+          if (vysledek === 'chyba') beh.chybyUvod += 1;
+          // poslední klik na úvodní stránce určí, čím odešel (null = klik, který nikam nevede)
+          beh.kandidatOdchodu = druhOdchodu(e.target);
+        }
+
+        if (vysledek === 'cil') {           // „Do košíku“ u Guatemalean Fog ukončí úkol
+          e.preventDefault();
+          e.stopPropagation();
+          konec(gramazNaDetailu() === GRAMAZ, gramazNaDetailu());
+          return;
+        }
+        if (odkazVen(e.target)) {           // ven z webu nepustíme, klik se jen započítá
+          e.preventDefault();
+          e.stopPropagation();
+          if (naUvoduPoprve()) beh.kandidatOdchodu = null;
+        }
+      }, true);
+
+      doc.addEventListener('submit', (e) => {
+        if (!beh || !beh.bezi) return;
+        // vyhledávání klávesou Enter na úvodní stránce
+        if (naUvoduPoprve() && e.target.matches('form.search')) beh.kandidatOdchodu = 'vyhledavani';
+        // odeslání formuláře u Guatemalean Fog klávesou Enter = také konec úkolu
+        if (stranka() === 'detail' && e.target.matches(formularVarianty())) {
+          e.preventDefault();
+          e.stopPropagation();
+          konec(gramazNaDetailu() === GRAMAZ, gramazNaDetailu());
+        }
+      }, true);
+    }
+
+    /* --- Průběh pokusu --- */
+    function priprav() {
+      const varianty = variantyUcastnika(data.length);
+      beh = {
+        ucastnik: data.length + 1,
+        variantaUvod: varianty.uvod,
+        variantaDetail: varianty.detail,
+        datum: new Date().toLocaleString('cs-CZ'),
+        t0: null, tDetail: null, tOdchodUvod: null,
+        kliky: 0, chyby: 0, stranky: 0,
+        klikyUvod: 0, chybyUvod: 0, cestaZUvodu: 'neodesel', kandidatOdchodu: null,
+        stitek: null, bezi: false
+      };
+      // čistý web pro každého účastníka: prázdný košík, nikdo nepřihlášený
+      DATA_WEBU.forEach((klic) => { localStorage.removeItem(klic); sessionStorage.removeItem(klic); });
+      // přidělené varianty pro script.js webu; cookie lišta se skryje
+      localStorage.setItem('ns_ab', JSON.stringify({ home: varianty.uvod, detail: varianty.detail }));
+      if (!localStorage.getItem('ns_consent')) localStorage.setItem('ns_consent', JSON.stringify('necessary'));
+
+      // nový rámeček = čistá historie, tlačítko Zpět nevede k předchozímu účastníkovi
+      if (iframe) iframe.remove();
+      iframe = document.createElement('iframe');
+      iframe.id = 'web';
+      iframe.title = 'Testovaný web';
+      iframe.addEventListener('load', napojNaStranku);
+      document.body.prepend(iframe);
+      iframe.src = START;
+      ukaz('zadani');
+    }
+
+    function start() {
+      beh.t0 = performance.now();
+      beh.bezi = true;
+      beh.stranky = 1;                    // úvodní stránka, na které účastník začíná
+      ukaz(null);
+      $('vzdat').hidden = false;
+    }
+
+    function konec(uspech, gramaz) {
+      if (!beh || !beh.bezi) return;
+      const ted = performance.now();
+      beh.bezi = false;
+      beh.uspech = uspech ? 1 : 0;
+      beh.gramaz = gramaz;
+      beh.casCelkem = (ted - beh.t0) / 1000;
+      beh.casUvod = ((beh.tOdchodUvod === null ? ted : beh.tOdchodUvod) - beh.t0) / 1000;
+      beh.casDetail = beh.tDetail === null ? '' : (ted - beh.tDetail) / 1000;
+      $('vzdat').hidden = true;
+      ukaz('hodnoceni');
+    }
+
+    async function ohodnot(body) {
+      const zaznam = {};
+      SLOUPCE.forEach(([, klic]) => { zaznam[klic] = beh[klic]; });
+      zaznam.obtiznost = body;
+      data.push(zaznam);
+      beh = null;
+      if (iframe) { iframe.remove(); iframe = null; }
+      ukaz('moderator');
+      await zapis();
+    }
+
+    /* --- Ovládání --- */
+    for (let i = 1; i <= 7; i += 1) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = i;
+      b.setAttribute('aria-label', `${i} z 7`);
+      b.addEventListener('click', () => ohodnot(i));
+      $('stupnice').appendChild(b);
+    }
+    $('otevrit').addEventListener('click', otevrit);
+    $('novy').addEventListener('click', novy);
+    $('pokracovat').addEventListener('click', priprav);
+    $('start').addEventListener('click', start);
+    $('vzdat').addEventListener('click', () => konec(false, gramazNaDetailu()));
+    $('znovu-zapsat').addEventListener('click', zapis);
+    $('stahnout').addEventListener('click', stahni);
+    window.addEventListener('beforeunload', (e) => { if (neulozeno || (beh && beh.bezi)) e.preventDefault(); });
+
+    if (location.protocol === 'file:') {
+      ukazUpozorneni('Test musí běžet přes lokální server (http://localhost:5510/test.html). Z file:// nejde sledovat kliky na webu.');
+      ['otevrit', 'novy'].forEach((id) => { $(id).disabled = true; });
+    } else if (!('showOpenFilePicker' in window)) {
+      ukazUpozorneni('Tento prohlížeč neumí pracovat se soubory. Otevři test v Chrome nebo Edge.');
+      ['otevrit', 'novy'].forEach((id) => { $(id).disabled = true; });
+    }
+    prekresli();
+  })();
+  </script>
+</body>
+</html>
