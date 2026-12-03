@@ -24,7 +24,7 @@
 
 /* 1. Konfigurace a data produktů ----------------------------------------- */
 const CONFIG = {
-  GA_MEASUREMENT_ID: 'G-XXXXXXXXXX',  // sem doplňte ID z Google Analytics 4
+  GA_MEASUREMENT_ID: 'G-QWZVM97RFN',  // sem doplňte ID z Google Analytics 4
   VAT_GOODS: 0.12,                    // zrnková káva – snížená sazba DPH
   VAT_SERVICES: 0.21,                 // doprava a dobírka
   POINT_VALUE: 0.5,                   // 1 bod = sleva 0,50 Kč
